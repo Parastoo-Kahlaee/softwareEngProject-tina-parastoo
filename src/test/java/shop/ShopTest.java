@@ -86,6 +86,50 @@ public final class ShopTest {
         ByteArrayOutputStream output=new ByteArrayOutputStream();
         new shop.cli.ShopCli(new Shop(),new ByteArrayInputStream("bad\n0\n".getBytes(java.nio.charset.StandardCharsets.UTF_8)),new PrintStream(output)).run();
         check(output.toString().contains("Unknown command"),"CLI invalid input survives");
+        checkPaymentRetries();
         System.out.println("PASS: "+checks+" checks");
+    }
+
+    private static void checkPaymentRetries() {
+        OrderService.PaymentGateway gateway = (id, amount, success) ->
+            new OrderService.Receipt(success, amount, "REUSED-REFERENCE");
+        Shop shop = new Shop(gateway);
+        UserService users = shop.usersService;
+        ProductService products = shop.productsService;
+        OrderService orders = shop.ordersService;
+
+        users.login("admin@shop.local", "Admin123!");
+        UUID category = products.categories().get(0).id();
+        Product first = products.create("Book", "", "Press", "", Money.of("20"), 4, category);
+        Product second = products.create("Pen", "", "Office", "", Money.of("10"), 2, category);
+        users.logout();
+        users.register("pay@test.com", "Customer", "Password1");
+        users.login("pay@test.com", "Password1");
+        Address address = users.saveAddress(null, "Customer", "09123456789", "Iran",
+            "Tehran", "Street 1", "1234567890", "Home", true);
+
+        orders.add(first.id(), 1);
+        Order paid = orders.checkout(address.id());
+        check(orders.pay(paid.id(), true).status() == PaymentStatus.SUCCESS, "Injected gateway succeeds");
+
+        orders.add(first.id(), 1);
+        orders.add(second.id(), 1);
+        Order retry = orders.checkout(address.id());
+        OrderService sameGateway = new OrderService(shop, gateway);
+        check(sameGateway.pay(retry.id(), true).status() == PaymentStatus.FAILED,
+            "A second order service rejects an already accepted receipt reference");
+        check(retry.status() == OrderStatus.UNPAID && first.stock() == 3 && second.stock() == 2,
+            "Repeated reference leaves the order and stock unchanged");
+
+        OrderService stockChanged = new OrderService(shop, (id, amount, success) -> {
+            second.changeStock(-2);
+            return new OrderService.Receipt(true, amount, "FRESH-REFERENCE");
+        });
+        fails(() -> stockChanged.pay(retry.id(), true));
+        check(retry.status() == OrderStatus.UNPAID && first.stock() == 3,
+            "Post-charge stock validation prevents a partial deduction");
+        List<Payment> retries = orders.payments(retry.id());
+        check(retries.size() == 2 && retries.stream().allMatch(attempt -> attempt.status() == PaymentStatus.FAILED),
+            "Post-charge validation failure leaves a completed failed attempt");
     }
 }
