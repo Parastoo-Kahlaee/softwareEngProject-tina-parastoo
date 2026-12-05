@@ -1,0 +1,28 @@
+name: Java regression tests
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: "shop phase!"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: "shop phase!"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - if: runner.os == 'Windows'
+        shell: cmd
+        run: call run.bat test
+      - if: runner.os == 'Linux'
+        run: sh run.sh test
