@@ -87,6 +87,7 @@ public final class ShopTest {
         new shop.cli.ShopCli(new Shop(),new ByteArrayInputStream("bad\n0\n".getBytes(java.nio.charset.StandardCharsets.UTF_8)),new PrintStream(output)).run();
         check(output.toString().contains("Unknown command"),"CLI invalid input survives");
         checkPaymentRetries();
+        checkProductReviews();
         System.out.println("PASS: "+checks+" checks");
     }
 
@@ -131,5 +132,74 @@ public final class ShopTest {
         List<Payment> retries = orders.payments(retry.id());
         check(retries.size() == 2 && retries.stream().allMatch(attempt -> attempt.status() == PaymentStatus.FAILED),
             "Post-charge validation failure leaves a completed failed attempt");
+    }
+
+    private static void checkProductReviews() {
+        Shop shop = new Shop();
+        UserService users = shop.usersService;
+        ProductService products = shop.productsService;
+        OrderService orders = shop.ordersService;
+        users.login("admin@shop.local", "Admin123!");
+        UUID category = products.categories().get(0).id();
+        Product first = products.create("Review book", "", "Press", "", Money.of("20"), 5, category);
+        Product second = products.create("Review pen", "", "Office", "", Money.of("10"), 5, category);
+        Product unrated = products.create("Unrated", "", "Office", "", Money.of("5"), 5, category);
+        users.logout();
+        fails(() -> products.comment(first.id(), "Anonymous"));
+        fails(() -> products.rate(first.id(), 5));
+        check(products.average(unrated.id()) == 0, "Unrated product has zero average");
+        User buyer = users.register("review1@test.com", "Reviewer One", "Password1");
+        users.login("review1@test.com", "Password1");
+        fails(() -> products.comment(first.id(), "No purchase"));
+        fails(() -> products.rate(first.id(), 5));
+        Address address = users.saveAddress(null, "Reviewer One", "09123456789", "Iran",
+            "Tehran", "Street 1", "1234567890", "Home", true);
+        orders.add(first.id(), 1);
+        Order unpaid = orders.checkout(address.id());
+        fails(() -> products.comment(first.id(), "Unpaid"));
+        fails(() -> products.rate(first.id(), 5));
+        check(orders.pay(unpaid.id(), false).status() == PaymentStatus.FAILED, "Rejected review order payment");
+        fails(() -> products.rate(first.id(), 5));
+        check(orders.pay(unpaid.id(), true).status() == PaymentStatus.SUCCESS, "Review order paid");
+        fails(() -> products.comment(second.id(), "Wrong product"));
+        fails(() -> products.rate(second.id(), 5));
+        products.comment(first.id(), "Good book");
+        products.rate(first.id(), 5);
+        products.rate(first.id(), 3);
+        check(products.average(first.id()) == 3, "Rating replaces previous buyer rating");
+        fails(() -> products.rate(first.id(), 0));
+        fails(() -> products.rate(first.id(), 6));
+        fails(() -> products.comment(first.id(), " "));
+        check(products.average(first.id()) == 3, "Invalid rating does not replace valid rating");
+        users.logout();
+        List<ProductService.PublicComment> publicComments = products.comments(first.id());
+        check(publicComments.size() == 1 && publicComments.get(0).text().equals("Good book")
+            && publicComments.get(0).createdAt() != null, "Public comment contains text and time");
+        check(Arrays.stream(ProductService.PublicComment.class.getRecordComponents())
+            .map(component -> component.getName()).toList().equals(List.of("text", "createdAt")),
+            "Public projection exposes no account identifiers");
+        check(!publicComments.toString().contains(buyer.id().toString())
+            && !publicComments.toString().contains("review1@test.com"), "No account data in public projection");
+        users.register("review2@test.com", "Reviewer Two", "Password2");
+        users.login("review2@test.com", "Password2");
+        Address other = users.saveAddress(null, "Reviewer Two", "09123456789", "Iran",
+            "Tehran", "Street 2", "1234567891", "Home", true);
+        orders.add(first.id(), 1);
+        orders.add(second.id(), 1);
+        Order paid = orders.checkout(other.id());
+        check(orders.pay(paid.id(), true).status() == PaymentStatus.SUCCESS, "Second buyer order paid");
+        products.rate(first.id(), 5);
+        products.rate(second.id(), 2);
+        check(products.average(first.id()) == 4, "Average uses one rating per buyer");
+        check(products.average(second.id()) == 2, "Ratings isolated per product");
+        check(products.search(new ProductService.Filter("", null, null, null, null, 3, false,
+            Sort.HIGHEST_RATED)).stream().map(Product::id).toList().equals(List.of(first.id())),
+            "Minimum rating filter excludes lower and unrated products");
+        check(products.search(new ProductService.Filter("", null, null, null, null, null, false,
+            Sort.HIGHEST_RATED)).stream().map(Product::id).toList()
+            .equals(List.of(first.id(), second.id(), unrated.id())), "Highest rated sort descending");
+        check(products.comments(second.id()).isEmpty(), "Comments isolated per product");
+        fails(() -> products.average(UUID.randomUUID()));
+        fails(() -> products.comments(UUID.randomUUID()));
     }
 }
