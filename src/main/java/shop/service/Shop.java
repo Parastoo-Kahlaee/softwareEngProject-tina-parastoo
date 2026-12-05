@@ -17,8 +17,14 @@ public final class Shop {
     UUID currentUser;
     public final UserService usersService = new UserService(this);
     public final ProductService productsService = new ProductService(this);
-    public final OrderService ordersService = new OrderService(this);
+    public final OrderService ordersService;
+
     public Shop() {
+        this(new OrderService.SimulatedGateway());
+    }
+
+    public Shop(OrderService.PaymentGateway paymentGateway) {
+        ordersService = new OrderService(this, paymentGateway);
         Category electronics=new Category(UUID.randomUUID(),"Electronics",true);
         Category books=new Category(UUID.randomUUID(),"Books",true);
         categories.put(electronics.id(),electronics); categories.put(books.id(),books);
