@@ -13,12 +13,19 @@ public final class Shop {
     final List<Payment> payments = new ArrayList<>();
     final List<Comment> comments = new ArrayList<>();
     final Map<String,Rating> ratings = new LinkedHashMap<>();
-    final List<InventoryChange> inventory = new ArrayList<>();
+    final InventoryLedger inventoryLedger = new InventoryLedger();
     UUID currentUser;
-    public final UserService usersService = new UserService(this);
+    public final UserService usersService;
     public final ProductService productsService = new ProductService(this);
-    public final OrderService ordersService = new OrderService(this);
+    public final OrderService ordersService;
+
     public Shop() {
+        this(new OrderService.SimulatedGateway());
+    }
+
+    public Shop(OrderService.PaymentGateway paymentGateway) {
+        usersService = new UserService(this, new Pbkdf2PasswordHasher());
+        ordersService = new OrderService(this, paymentGateway);
         Category electronics=new Category(UUID.randomUUID(),"Electronics",true);
         Category books=new Category(UUID.randomUUID(),"Books",true);
         categories.put(electronics.id(),electronics); categories.put(books.id(),books);

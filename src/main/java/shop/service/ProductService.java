@@ -7,7 +7,11 @@ import java.time.Instant;
 
 public final class ProductService {
     private final Shop shop;
-    ProductService(Shop shop){this.shop=shop;}
+    private final ProductReviewService reviews;
+    ProductService(Shop shop) {
+        this.shop = shop;
+        this.reviews = new ProductReviewService(shop);
+    }
     public List<Category> categories(){return List.copyOf(shop.categories.values());}
     public record Filter(String query,UUID category,Money min,Money max,String brand,Integer minRating,boolean inStock,Sort sort){
         public Filter {
@@ -37,24 +41,35 @@ public final class ProductService {
             .filter(p->!f.inStock() || p.stock()>0).sorted(comparator.thenComparing(p->p.id().toString())).toList();
     }
     public Product details(UUID id){return shop.product(id);}
-    public Product create(String name,String description,String brand,String image,Money price,int stock,UUID category){
-        User actor=shop.manager();Product p=new Product(name,description,brand,image,price,stock,shop.category(category));shop.products.put(p.id(),p);
-        if(stock>0)recordStock(p,actor.id(),stock,"Initial stock");return p;
+    public Product create(String name, String description, String brand, String image, Money price, int stock, UUID category) {
+        User actor = shop.manager();
+        Product product = new Product(name, description, brand, image, price, stock, shop.category(category));
+        shop.products.put(product.id(), product);
+        shop.inventoryLedger.recordInitialStock(product, actor.id());
+        return product;
     }
     public void update(UUID id,String name,String description,String brand,String image,Money price,UUID category){
         shop.manager();shop.product(id).update(name,description,brand,image,price,shop.category(category));
     }
     public void deactivate(UUID id){shop.manager();shop.product(id).deactivate();}
     public List<Product> inventory(){shop.manager();return List.copyOf(shop.products.values());}
-    public void changeStock(UUID id,int delta,String reason){User actor=shop.manager();require(delta!=0,"Zero change");String checked=text(reason,"Reason");Product p=shop.product(id);p.changeStock(delta);recordStock(p,actor.id(),delta,checked);}
-    void recordStock(Product p,UUID actor,int delta,String reason){shop.inventory.add(new InventoryChange(UUID.randomUUID(),p.id(),actor,delta,p.stock(),reason,Instant.now()));}
-    public List<InventoryChange> inventoryHistory(){shop.manager();return List.copyOf(shop.inventory);}
-    boolean purchased(UUID user,UUID product){return shop.orders.values().stream().anyMatch(o->o.customerId().equals(user)&&o.status()==OrderStatus.PAID&&o.items().stream().anyMatch(i->i.productId().equals(product)));}
+    public void changeStock(UUID id, int delta, String reason) {
+        User actor = shop.manager();
+        require(delta != 0, "Zero change");
+        String checkedReason = text(reason, "Reason");
+        shop.inventoryLedger.adjustStock(shop.product(id), actor.id(), delta, checkedReason);
+    }
+
+    public List<InventoryChange> inventoryHistory() {
+        shop.manager();
+        return shop.inventoryLedger.history();
+    }
     private long sold(UUID product){return shop.orders.values().stream().filter(o->o.status()==OrderStatus.PAID).flatMap(o->o.items().stream()).filter(i->i.productId().equals(product)).mapToLong(i->i.quantity().value()).sum();}
-    public double average(UUID product){shop.product(product);return shop.ratings.values().stream().filter(r->r.productId().equals(product)).mapToInt(r->r.value().value()).average().orElse(0);}
-    public void comment(UUID product,String message){User u=shop.current();shop.product(product);require(purchased(u.id(),product),"Buy this product before reviewing");shop.comments.add(new Comment(UUID.randomUUID(),u.id(),product,message,Instant.now()));}
-    public void rate(UUID product,int value){User u=shop.current();shop.product(product);require(purchased(u.id(),product),"Buy this product before rating");Rating r=new Rating(u.id(),product,new RatingValue(value));shop.ratings.put(u.id()+":"+product,r);}
+    public double average(UUID product) { return reviews.average(product); }
+    public void comment(UUID product, String message) { reviews.comment(product, message); }
+    public void rate(UUID product, int value) { reviews.rate(product, value); }
+
     /** Public projection deliberately excludes account identifiers and contact data. */
-    public record PublicComment(String text,Instant createdAt){ }
-    public List<PublicComment> comments(UUID product){shop.product(product);return shop.comments.stream().filter(c->c.productId().equals(product)).map(c->new PublicComment(c.text(),c.createdAt())).toList();}
+    public record PublicComment(String text, Instant createdAt) { }
+    public List<PublicComment> comments(UUID product) { return reviews.comments(product); }
 }
