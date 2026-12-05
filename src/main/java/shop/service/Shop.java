@@ -14,6 +14,7 @@ public final class Shop {
     final List<Comment> comments = new ArrayList<>();
     final Map<String,Rating> ratings = new LinkedHashMap<>();
     final List<InventoryChange> inventory = new ArrayList<>();
+    final InventoryLedger inventoryLedger = new InventoryLedger(inventory);
     UUID currentUser;
     public final UserService usersService = new UserService(this);
     public final ProductService productsService = new ProductService(this);

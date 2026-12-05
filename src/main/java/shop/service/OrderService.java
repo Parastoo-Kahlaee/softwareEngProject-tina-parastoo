@@ -49,7 +49,7 @@ public final class OrderService {
         for(OrderItem item:o.items())check(shop.product(item.productId()),item.quantity().value());
         for(OrderItem item:o.items()){
             Product product=shop.product(item.productId());int delta=-item.quantity().value();product.changeStock(delta);
-            shop.productsService.recordStock(product,shop.current().id(),delta,"Paid order "+o.id());
+            shop.inventoryLedger.record(product,shop.current().id(),delta,"Paid order "+o.id());
         }
         usedReferences.add(receipt.reference());p.finish(true,receipt.reference());o.markPaid();return p;
     }
