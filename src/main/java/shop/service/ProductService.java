@@ -37,18 +37,29 @@ public final class ProductService {
             .filter(p->!f.inStock() || p.stock()>0).sorted(comparator.thenComparing(p->p.id().toString())).toList();
     }
     public Product details(UUID id){return shop.product(id);}
-    public Product create(String name,String description,String brand,String image,Money price,int stock,UUID category){
-        User actor=shop.manager();Product p=new Product(name,description,brand,image,price,stock,shop.category(category));shop.products.put(p.id(),p);
-        if(stock>0)recordStock(p,actor.id(),stock,"Initial stock");return p;
+    public Product create(String name, String description, String brand, String image, Money price, int stock, UUID category) {
+        User actor = shop.manager();
+        Product product = new Product(name, description, brand, image, price, stock, shop.category(category));
+        shop.products.put(product.id(), product);
+        shop.inventoryLedger.recordInitialStock(product, actor.id());
+        return product;
     }
     public void update(UUID id,String name,String description,String brand,String image,Money price,UUID category){
         shop.manager();shop.product(id).update(name,description,brand,image,price,shop.category(category));
     }
     public void deactivate(UUID id){shop.manager();shop.product(id).deactivate();}
     public List<Product> inventory(){shop.manager();return List.copyOf(shop.products.values());}
-    public void changeStock(UUID id,int delta,String reason){User actor=shop.manager();require(delta!=0,"Zero change");String checked=text(reason,"Reason");Product p=shop.product(id);p.changeStock(delta);recordStock(p,actor.id(),delta,checked);}
-    void recordStock(Product p,UUID actor,int delta,String reason){shop.inventory.add(new InventoryChange(UUID.randomUUID(),p.id(),actor,delta,p.stock(),reason,Instant.now()));}
-    public List<InventoryChange> inventoryHistory(){shop.manager();return List.copyOf(shop.inventory);}
+    public void changeStock(UUID id, int delta, String reason) {
+        User actor = shop.manager();
+        require(delta != 0, "Zero change");
+        String checkedReason = text(reason, "Reason");
+        shop.inventoryLedger.adjustStock(shop.product(id), actor.id(), delta, checkedReason);
+    }
+
+    public List<InventoryChange> inventoryHistory() {
+        shop.manager();
+        return shop.inventoryLedger.history();
+    }
     boolean purchased(UUID user,UUID product){return shop.orders.values().stream().anyMatch(o->o.customerId().equals(user)&&o.status()==OrderStatus.PAID&&o.items().stream().anyMatch(i->i.productId().equals(product)));}
     private long sold(UUID product){return shop.orders.values().stream().filter(o->o.status()==OrderStatus.PAID).flatMap(o->o.items().stream()).filter(i->i.productId().equals(product)).mapToLong(i->i.quantity().value()).sum();}
     public double average(UUID product){shop.product(product);return shop.ratings.values().stream().filter(r->r.productId().equals(product)).mapToInt(r->r.value().value()).average().orElse(0);}

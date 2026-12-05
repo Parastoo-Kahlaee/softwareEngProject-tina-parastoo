@@ -2,6 +2,7 @@ package shop.service;
 
 import shop.model.*;
 import static shop.model.Domain.*;
+import static shop.service.InventoryLedger.requireAvailable;
 import java.util.*;
 
 /** Single-threaded CLI application. Inventory is revalidated and deducted on successful payment. */
@@ -13,9 +14,8 @@ public final class OrderService {
     public OrderService(Shop shop,PaymentGateway gateway){this.shop=Objects.requireNonNull(shop);this.gateway=Objects.requireNonNull(gateway);}
     public record CartLine(UUID productId,String name,Money unitPrice,int quantity,Money subtotal){ }
     public record CartView(List<CartLine> items,Money total){public CartView{items=List.copyOf(items);}}
-    private void check(Product p,int quantity){new Quantity(quantity);require(p.active(),"Product inactive");require(quantity<=p.stock(),"Insufficient stock: "+p.name());}
-    public void add(UUID product,int count){User u=shop.current();new Quantity(count);Product p=shop.product(product);long total=(long)u.cart().getOrDefault(product,0)+count;require(total<=Integer.MAX_VALUE,"Quantity overflow");check(p,(int)total);u.setCartQuantity(product,(int)total);}
-    public void changeQuantity(UUID product,int count){User u=shop.current();require(u.cart().containsKey(product),"Item not in cart");check(shop.product(product),count);u.setCartQuantity(product,count);}
+    public void add(UUID product,int count){User u=shop.current();new Quantity(count);Product p=shop.product(product);long total=(long)u.cart().getOrDefault(product,0)+count;require(total<=Integer.MAX_VALUE,"Quantity overflow");requireAvailable(p,(int)total);u.setCartQuantity(product,(int)total);}
+    public void changeQuantity(UUID product,int count){User u=shop.current();require(u.cart().containsKey(product),"Item not in cart");requireAvailable(shop.product(product),count);u.setCartQuantity(product,count);}
     public void remove(UUID product){shop.current().removeCartItem(product);}
     public void clear(){shop.current().clearCart();}
     public CartView cart(){
@@ -25,7 +25,7 @@ public final class OrderService {
     }
     public Order checkout(UUID address){
         User u=shop.current();Address shipping=u.address(address);require(!u.cart().isEmpty(),"Cart is empty");List<OrderItem> items=new ArrayList<>();
-        for(var e:u.cart().entrySet()){Product p=shop.product(e.getKey());check(p,e.getValue());items.add(new OrderItem(p.id(),p.name(),p.price(),new Quantity(e.getValue())));}
+        for(var e:u.cart().entrySet()){Product p=shop.product(e.getKey());requireAvailable(p,e.getValue());items.add(new OrderItem(p.id(),p.name(),p.price(),new Quantity(e.getValue())));}
         Order order=new Order(u.id(),items,shipping);shop.orders.put(order.id(),order);u.clearCart();return order;
     }
     public List<Order> orders(){UUID user=shop.current().id();return shop.orders.values().stream().filter(o->o.customerId().equals(user)).toList();}
@@ -38,7 +38,7 @@ public final class OrderService {
     /** Payment amount is always obtained from the order, never supplied by the CLI. */
     public synchronized Payment pay(UUID orderId,boolean simulateSuccess){
         Order o=shop.ownOrder(orderId);require(o.status()==OrderStatus.UNPAID,"Order already paid");
-        for(OrderItem item:o.items())check(shop.product(item.productId()),item.quantity().value());
+        for(OrderItem item:o.items())requireAvailable(shop.product(item.productId()),item.quantity().value());
         Payment p=new Payment(o.id(),o.total());shop.payments.add(p);Receipt receipt;
         try{receipt=gateway.charge(p.id(),p.amount(),simulateSuccess);}catch(RuntimeException ex){p.finish(false,"");return p;}
         boolean valid=receipt!=null && receipt.verified() && receipt.amount()!=null
@@ -46,10 +46,10 @@ public final class OrderService {
             && receipt.reference()!=null && !receipt.reference().isBlank() && !usedReferences.contains(receipt.reference());
         if(!valid){p.finish(false,receipt==null?"":receipt.reference());return p;}
         // Recheck the whole order before making any stock mutation.
-        for(OrderItem item:o.items())check(shop.product(item.productId()),item.quantity().value());
-        for(OrderItem item:o.items()){
-            Product product=shop.product(item.productId());int delta=-item.quantity().value();product.changeStock(delta);
-            shop.productsService.recordStock(product,shop.current().id(),delta,"Paid order "+o.id());
+        for(OrderItem item:o.items())requireAvailable(shop.product(item.productId()),item.quantity().value());
+        for (OrderItem item : o.items()) {
+            Product product = shop.product(item.productId());
+            shop.inventoryLedger.adjustStock(product, o.customerId(), -item.quantity().value(), "Paid order " + o.id());
         }
         usedReferences.add(receipt.reference());p.finish(true,receipt.reference());o.markPaid();return p;
     }
