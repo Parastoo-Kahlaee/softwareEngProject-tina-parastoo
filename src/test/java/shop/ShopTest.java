@@ -15,7 +15,8 @@ public final class ShopTest {
         Shop s=new Shop();UserService u=s.usersService;ProductService p=s.productsService;OrderService o=s.ordersService;
         fails(u::profile);fails(p::inventory);fails(()->u.register("invalid","Name","Password1"));
         fails(()->u.register("a@test.com","Name","short"));
-        u.login("admin@shop.local","Admin123!");UUID category=p.categories().get(0).id();
+        UUID managerId = u.login("admin@shop.local", "Admin123!").id();
+        UUID category = p.categories().get(0).id();
         Product a=p.create("Laptop","Work laptop","Brand","https://example.test/a.jpg",Money.of("100"),5,category);
         Product b=p.create("Mouse","USB mouse","Brand","",Money.of("10"),3,category);
         fails(()->p.changeStock(a.id(),-6,"Bad change"));check(a.stock()==5,"Rejected stock unchanged");
@@ -69,7 +70,18 @@ public final class ShopTest {
         u.logout();u.login("admin@shop.local","Admin123!");p.deactivate(a.id());
         check(p.search(ProductService.Filter.all()).stream().noneMatch(x->x.id().equals(a.id())),"Inactive hidden");
         check(o.managerDetails(order.id()).items().size()==1,"History preserved");
-        check(p.inventoryHistory().size()>=4,"Inventory audit");
+        List<InventoryChange> inventory = p.inventoryHistory();
+        check(inventory.size() == 4, "Each successful stock change creates one entry");
+        InventoryChange initial = inventory.get(0);
+        check(initial.productId().equals(a.id()) && initial.actorId().equals(managerId)
+            && initial.delta() == 5 && initial.stockAfter() == 5, "Initial stock audit");
+        InventoryChange purchase = inventory.get(2);
+        check(purchase.productId().equals(a.id()) && purchase.actorId().equals(order.customerId())
+            && purchase.delta() == -2 && purchase.stockAfter() == 3
+            && purchase.reason().equals("Paid order " + order.id()), "Purchase audit");
+        InventoryChange correction = inventory.get(3);
+        check(correction.productId().equals(a.id()) && correction.actorId().equals(managerId)
+            && correction.delta() == -2 && correction.stockAfter() == 1, "Manager adjustment audit");
         u.logout();fails(()->o.add(b.id(),1));
         ByteArrayOutputStream output=new ByteArrayOutputStream();
         new shop.cli.ShopCli(new Shop(),new ByteArrayInputStream("bad\n0\n".getBytes(java.nio.charset.StandardCharsets.UTF_8)),new PrintStream(output)).run();
