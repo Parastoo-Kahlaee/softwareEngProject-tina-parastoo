@@ -1,0 +1,53 @@
+@startuml
+title Order payment
+
+skinparam shadowing false
+skinparam ConditionStyle diamond
+<style>
+activityDiagram {
+    activity {
+        BackgroundColor #F0F6FC
+        LineColor #466783
+        FontColor #18334B
+    }
+    diamond {
+        BackgroundColor #FFF6E0
+        LineColor #8D7030
+        FontColor #493709
+    }
+}
+</style>
+
+start
+:Enter payment command 23 or 24
+and an order UUID;
+:Check sign-in, order ownership,
+unpaid status, and item availability;
+if (Initial checks pass?) then ([yes])
+    :Record PENDING payment for the order total;
+    :Request a charge through PaymentGateway;
+else ([no])
+    :Display validation error;
+    stop
+endif
+
+if (Verified receipt, matching amount,
+and nonblank, unused reference?) then ([yes])
+    :Recheck order status and stock for every item;
+else ([no or gateway exception])
+    :Mark payment FAILED and display it;
+    stop
+endif
+
+if (Order still payable?) then ([yes])
+    :Deduct each item quantity and audit
+    each change in InventoryLedger;
+    :Mark payment SUCCESS and order PAID;
+    :Display successful payment;
+else ([no])
+    :Mark payment FAILED and
+    display validation error;
+endif
+stop
+
+@enduml
