@@ -1,0 +1,6 @@
+out/
+target/
+sources.txt
+test-sources.txt
+*.class
+.idea/

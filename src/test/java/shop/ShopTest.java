@@ -1,0 +1,79 @@
+package shop;
+
+import shop.model.*;
+import shop.service.*;
+import java.util.*;
+import java.io.*;
+import static shop.model.Domain.require;
+
+/** Dependency-free integration tests: run with java -cp out shop.ShopTest. */
+public final class ShopTest {
+    private static int checks;
+    private static void check(boolean value,String message){checks++;if(!value)throw new AssertionError(message);}
+    private static void fails(Runnable action){checks++;try{action.run();}catch(IllegalArgumentException expected){return;}throw new AssertionError("Expected rejection");}
+    public static void main(String[] args){
+        Shop s=new Shop();UserService u=s.usersService;ProductService p=s.productsService;OrderService o=s.ordersService;
+        fails(u::profile);fails(p::inventory);fails(()->u.register("invalid","Name","Password1"));
+        fails(()->u.register("a@test.com","Name","short"));
+        u.login("admin@shop.local","Admin123!");UUID category=p.categories().get(0).id();
+        Product a=p.create("Laptop","Work laptop","Brand","https://example.test/a.jpg",Money.of("100"),5,category);
+        Product b=p.create("Mouse","USB mouse","Brand","",Money.of("10"),3,category);
+        fails(()->p.changeStock(a.id(),-6,"Bad change"));check(a.stock()==5,"Rejected stock unchanged");
+        fails(()->p.create("Bad","","Brand","",Money.of("1"),-1,category));
+        u.logout();u.register("alice@test.com","Alice","Password1");
+        fails(()->u.register("ALICE@test.com","Alice","Password1"));fails(()->u.login("alice@test.com","wrong"));
+        u.login("alice@test.com","Password1");fails(p::inventory);fails(()->p.deactivate(a.id()));
+        fails(()->p.rate(a.id(),5));fails(()->p.comment(a.id(),"Not bought"));
+        Address address=u.saveAddress(null,"Alice","09123456789","Iran","Tehran","Street 1","1234567890","Home",true);
+        Address second=u.saveAddress(null,"Alice","09123456789","Iran","Tehran","Street 2","1234567891","Office",true);
+        check(u.addresses().stream().filter(Address::defaultAddress).count()==1,"Single default address");
+        fails(()->o.checkout(UUID.randomUUID()));fails(()->o.checkout(address.id()));
+        o.add(a.id(),2);o.add(a.id(),1);check(o.cart().total().amount().compareTo(Money.of("300").amount())==0,"Server total");
+        fails(()->o.add(a.id(),3));fails(()->o.changeQuantity(a.id(),0));
+        o.changeQuantity(a.id(),2);o.add(b.id(),1);o.remove(b.id());
+        Order order=o.checkout(address.id());check(o.cart().items().isEmpty(),"Checkout clears cart");
+        check(order.total().amount().compareTo(Money.of("200").amount())==0,"Order total");
+        u.saveAddress(address.id(),"Alice","09123456789","Iran","Shiraz","Changed","1234567890","Home",false);
+        check(order.shippingAddress().city().equals("Tehran"),"Immutable address snapshot");
+        check(o.pay(order.id(),false).status()==PaymentStatus.FAILED,"Failed payment");
+        check(order.status()==OrderStatus.UNPAID && a.stock()==5,"No failed-payment stock mutation");
+        u.logout();u.login("admin@shop.local","Admin123!");
+        p.update(a.id(),"Renamed","New description","Brand","",Money.of("150"),category);
+        check(order.items().get(0).name().equals("Laptop"),"Name snapshot");
+        check(order.total().amount().compareTo(Money.of("200").amount())==0,"Price snapshot");
+        check(o.allOrders(OrderStatus.UNPAID).size()==1,"Manager status filter");
+        u.logout();u.login("alice@test.com","Password1");
+        check(o.pay(order.id(),true).status()==PaymentStatus.SUCCESS,"Successful retry");
+        check(a.stock()==3 && order.status()==OrderStatus.PAID,"Paid stock deduction");fails(()->o.pay(order.id(),true));
+        p.comment(a.id(),"Works well");p.rate(a.id(),5);p.rate(a.id(),3);
+        check(p.average(a.id())==3,"One rating per user, replaced");fails(()->p.rate(a.id(),6));fails(()->p.comment(a.id()," "));
+        check(p.comments(a.id()).size()==1,"Public comments");
+        fails(()->new ProductService.Filter("x".repeat(101),null,null,null,null,null,false,Sort.NEWEST));
+        fails(()->new ProductService.Filter("",null,Money.of("20"),Money.of("10"),null,null,false,Sort.NEWEST));
+        check(p.search(new ProductService.Filter("mouse",null,null,null,null,null,false,Sort.NEWEST)).size()==1,"Search");
+        check(p.search(new ProductService.Filter("",category,Money.of("100"),null,"Brand",3,true,Sort.PRICE_ASC)).size()==1,"Combined filters");
+        u.logout();u.register("bob@test.com","Bob","Password2");u.login("bob@test.com","Password2");
+        fails(()->o.details(order.id()));fails(()->o.pay(order.id(),true));fails(()->u.deleteAddress(address.id()));
+        fails(()->u.saveAddress(address.id(),"Bob","09123456789","Iran","Tehran","X","123","X",true));
+        o.add(a.id(),3);Address bob=u.saveAddress(null,"Bob","09123456789","Iran","Tehran","X","123","X",true);
+        Order scarce=o.checkout(bob.id());
+        u.logout();u.login("admin@shop.local","Admin123!");p.changeStock(a.id(),-2,"Stock correction");
+        u.logout();u.login("bob@test.com","Password2");fails(()->o.pay(scarce.id(),true));check(a.stock()==1,"Stock revalidated");
+        OrderService wrongAmount=new OrderService(s,(id,amount,success)->new OrderService.Receipt(true,Money.of("1"),"FAKE"));
+        o.add(b.id(),1);Order mismatch=o.checkout(bob.id());
+        check(wrongAmount.pay(mismatch.id(),true).status()==PaymentStatus.FAILED,"Reject mismatched gateway amount");
+        check(mismatch.status()==OrderStatus.UNPAID && b.stock()==3,"Mismatched receipt has no effects");
+        String token=u.requestReset("bob@test.com");u.resetPassword(token,"NewPassword2");fails(u::profile);
+        fails(()->u.resetPassword(token,"AnotherPassword"));fails(()->u.login("bob@test.com","Password2"));u.login("bob@test.com","NewPassword2");
+        o.add(b.id(),1);o.clear();check(o.cart().total().amount().signum()==0,"Clear cart zero total");
+        u.logout();u.login("admin@shop.local","Admin123!");p.deactivate(a.id());
+        check(p.search(ProductService.Filter.all()).stream().noneMatch(x->x.id().equals(a.id())),"Inactive hidden");
+        check(o.managerDetails(order.id()).items().size()==1,"History preserved");
+        check(p.inventoryHistory().size()>=4,"Inventory audit");
+        u.logout();fails(()->o.add(b.id(),1));
+        ByteArrayOutputStream output=new ByteArrayOutputStream();
+        new shop.cli.ShopCli(new Shop(),new ByteArrayInputStream("bad\n0\n".getBytes(java.nio.charset.StandardCharsets.UTF_8)),new PrintStream(output)).run();
+        check(output.toString().contains("Unknown command"),"CLI invalid input survives");
+        System.out.println("PASS: "+checks+" checks");
+    }
+}
