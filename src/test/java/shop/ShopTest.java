@@ -15,7 +15,8 @@ public final class ShopTest {
         Shop s=new Shop();UserService u=s.usersService;ProductService p=s.productsService;OrderService o=s.ordersService;
         fails(u::profile);fails(p::inventory);fails(()->u.register("invalid","Name","Password1"));
         fails(()->u.register("a@test.com","Name","short"));
-        u.login("admin@shop.local","Admin123!");UUID category=p.categories().get(0).id();
+        UUID managerId = u.login("admin@shop.local", "Admin123!").id();
+        UUID category = p.categories().get(0).id();
         Product a=p.create("Laptop","Work laptop","Brand","https://example.test/a.jpg",Money.of("100"),5,category);
         Product b=p.create("Mouse","USB mouse","Brand","",Money.of("10"),3,category);
         fails(()->p.changeStock(a.id(),-6,"Bad change"));check(a.stock()==5,"Rejected stock unchanged");
@@ -69,11 +70,66 @@ public final class ShopTest {
         u.logout();u.login("admin@shop.local","Admin123!");p.deactivate(a.id());
         check(p.search(ProductService.Filter.all()).stream().noneMatch(x->x.id().equals(a.id())),"Inactive hidden");
         check(o.managerDetails(order.id()).items().size()==1,"History preserved");
-        check(p.inventoryHistory().size()>=4,"Inventory audit");
+        List<InventoryChange> inventory = p.inventoryHistory();
+        check(inventory.size() == 4, "Each successful stock change creates one entry");
+        InventoryChange initial = inventory.get(0);
+        check(initial.productId().equals(a.id()) && initial.actorId().equals(managerId)
+            && initial.delta() == 5 && initial.stockAfter() == 5, "Initial stock audit");
+        InventoryChange purchase = inventory.get(2);
+        check(purchase.productId().equals(a.id()) && purchase.actorId().equals(order.customerId())
+            && purchase.delta() == -2 && purchase.stockAfter() == 3
+            && purchase.reason().equals("Paid order " + order.id()), "Purchase audit");
+        InventoryChange correction = inventory.get(3);
+        check(correction.productId().equals(a.id()) && correction.actorId().equals(managerId)
+            && correction.delta() == -2 && correction.stockAfter() == 1, "Manager adjustment audit");
         u.logout();fails(()->o.add(b.id(),1));
         ByteArrayOutputStream output=new ByteArrayOutputStream();
         new shop.cli.ShopCli(new Shop(),new ByteArrayInputStream("bad\n0\n".getBytes(java.nio.charset.StandardCharsets.UTF_8)),new PrintStream(output)).run();
         check(output.toString().contains("Unknown command"),"CLI invalid input survives");
+        checkPaymentRetries();
         System.out.println("PASS: "+checks+" checks");
+    }
+
+    private static void checkPaymentRetries() {
+        OrderService.PaymentGateway gateway = (id, amount, success) ->
+            new OrderService.Receipt(success, amount, "REUSED-REFERENCE");
+        Shop shop = new Shop(gateway);
+        UserService users = shop.usersService;
+        ProductService products = shop.productsService;
+        OrderService orders = shop.ordersService;
+
+        users.login("admin@shop.local", "Admin123!");
+        UUID category = products.categories().get(0).id();
+        Product first = products.create("Book", "", "Press", "", Money.of("20"), 4, category);
+        Product second = products.create("Pen", "", "Office", "", Money.of("10"), 2, category);
+        users.logout();
+        users.register("pay@test.com", "Customer", "Password1");
+        users.login("pay@test.com", "Password1");
+        Address address = users.saveAddress(null, "Customer", "09123456789", "Iran",
+            "Tehran", "Street 1", "1234567890", "Home", true);
+
+        orders.add(first.id(), 1);
+        Order paid = orders.checkout(address.id());
+        check(orders.pay(paid.id(), true).status() == PaymentStatus.SUCCESS, "Injected gateway succeeds");
+
+        orders.add(first.id(), 1);
+        orders.add(second.id(), 1);
+        Order retry = orders.checkout(address.id());
+        OrderService sameGateway = new OrderService(shop, gateway);
+        check(sameGateway.pay(retry.id(), true).status() == PaymentStatus.FAILED,
+            "A second order service rejects an already accepted receipt reference");
+        check(retry.status() == OrderStatus.UNPAID && first.stock() == 3 && second.stock() == 2,
+            "Repeated reference leaves the order and stock unchanged");
+
+        OrderService stockChanged = new OrderService(shop, (id, amount, success) -> {
+            second.changeStock(-2);
+            return new OrderService.Receipt(true, amount, "FRESH-REFERENCE");
+        });
+        fails(() -> stockChanged.pay(retry.id(), true));
+        check(retry.status() == OrderStatus.UNPAID && first.stock() == 3,
+            "Post-charge stock validation prevents a partial deduction");
+        List<Payment> retries = orders.payments(retry.id());
+        check(retries.size() == 2 && retries.stream().allMatch(attempt -> attempt.status() == PaymentStatus.FAILED),
+            "Post-charge validation failure leaves a completed failed attempt");
     }
 }

@@ -4,3 +4,5 @@ sources.txt
 test-sources.txt
 *.class
 .idea/
+*.iml
+.DS_Store
